@@ -15,3 +15,14 @@ dependencies = [
 
 [project.scripts]
 garmin-fetch = "garmin_grafana:main"
+
+[dependency-groups]
+dev = [
+    "pytest==8.4.2",
+]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = [".", "src", "tests"]
+# fitparse and influxdb still call datetime.utcfromtimestamp
+filterwarnings = ["ignore::DeprecationWarning:fitparse.*", "ignore::DeprecationWarning:influxdb.*"]
