@@ -14,6 +14,8 @@ from garminconnect import (
     GarminConnectConnectionError,
     GarminConnectTooManyRequestsError,
 )
+from garmin_grafana.additions import enrich, snapshots, workout  # this fork's additions, see PATCHES.md
+from garmin_grafana.additions.points import purge, selector
 garmin_obj = None
 banner_text = """
 
@@ -545,7 +547,7 @@ def get_intraday_stress(date_str):
     points_list = []
     stress_list = garmin_obj.get_stress_data(date_str).get('stressValuesArray') or []
     for entry in stress_list:
-        if entry[1] or entry[1] == 0:
+        if entry[1] is not None and entry[1] >= 0: # fork B5: Garmin's -1 and -2 mean "no measurement"
             points_list.append({
                     "measurement":  "StressIntraday",
                     "time": datetime.fromtimestamp(entry[0]/1000, tz=pytz.timezone("UTC")).isoformat(),
@@ -599,7 +601,8 @@ def get_intraday_br(date_str):
 # %%
 def get_intraday_hrv(date_str):
     points_list = []
-    hrv_list = (garmin_obj.get_hrv_data(date_str) or {}).get('hrvReadings') or []
+    hrv_data = garmin_obj.get_hrv_data(date_str) or {}
+    hrv_list = hrv_data.get('hrvReadings') or []
     for entry in hrv_list:
         if entry.get('hrvValue'):
             points_list.append({
@@ -615,6 +618,7 @@ def get_intraday_hrv(date_str):
                 })
     if points_list:
         logging.info(f"Success : Fetching intraday HRV for date {date_str}")
+    points_list += snapshots.hrv_status(hrv_data, {"Device": GARMIN_DEVICENAME, "Database_Name": INFLUXDB_DATABASE}) # fork
     return points_list
 
 # %%
@@ -726,6 +730,7 @@ def get_activity_summary(date_str):
                     'activityTrainingLoad': activity.get('activityTrainingLoad'),
                     'moderateIntensityMinutes': activity.get('moderateIntensityMinutes'),
                     'vigorousIntensityMinutes': activity.get('vigorousIntensityMinutes'),
+                    **snapshots.activity_summary_fields(activity), # fork
                 }
             })
             points_list.append({
@@ -1032,7 +1037,7 @@ def fetch_activity_GPS(activityIDdict): # Uses FIT file by default, falls back t
         activity_type = activityIDdict[activityID]
         if (activityID in PARSED_ACTIVITY_ID_LIST) and (not FORCE_REPROCESS_ACTIVITIES):
             logging.info(f"Skipping : Activity ID {activityID} has already been processed within current runtime")
-            return []
+            continue # fork B8: skip this activity, not the others of the day
         if (activityID in PARSED_ACTIVITY_ID_LIST) and (FORCE_REPROCESS_ACTIVITIES):
             logging.info(f"Re-processing : Activity ID {activityID} (FORCE_REPROCESS_ACTIVITIES is on)")
         try:
@@ -1052,6 +1057,7 @@ def fetch_activity_GPS(activityIDdict): # Uses FIT file by default, falls back t
                     all_sessions_list = [record.get_values() for record in fitfile.get_messages('session')]
                     all_lengths_list = [record.get_values() for record in fitfile.get_messages('length')]
                     all_laps_list = [record.get_values() for record in fitfile.get_messages('lap')]
+                    all_workout_steps_list = [record.get_values() for record in fitfile.get_messages('workout_step')] # fork
                     if len(all_records_list) == 0:
                         raise FileNotFoundError(f"No records found in FIT file for Activity ID {activityID} - Discarding FIT file")
                     else:
@@ -1076,7 +1082,7 @@ def fetch_activity_GPS(activityIDdict): # Uses FIT file by default, falls back t
                                     "Distance": parsed_record.get('distance', None),
                                     "DurationSeconds": (parsed_record['timestamp'].replace(tzinfo=pytz.UTC) - activity_start_time).total_seconds(),
                                     "HeartRate": float(parsed_record.get('heart_rate', None)) if parsed_record.get('heart_rate', None) else None,
-                                    "Speed": parsed_record.get('enhanced_speed', None) or parsed_record.get('speed', None),
+                                    "Speed": parsed_record.get('enhanced_speed') if parsed_record.get('enhanced_speed') is not None else parsed_record.get('speed'), # fork B6: a standstill is 0 m/s
                                     "GradeAdjustedSpeed": (parsed_record.get("unknown_140") / 1000.0) if parsed_record.get("unknown_140") else None,
                                     "RunningEfficiency": ((parsed_record.get("unknown_140") / 1000.0)/parsed_record.get('heart_rate')) if (parsed_record.get("unknown_140") and parsed_record.get('heart_rate')) else None,
                                     "Cadence": parsed_record.get('cadence', None),
@@ -1095,7 +1101,7 @@ def fetch_activity_GPS(activityIDdict): # Uses FIT file by default, falls back t
                         if session_record.get('start_time') or session_record.get('timestamp'):
                             point = {
                                 "measurement": "ActivitySession",
-                                "time": session_record['start_time'].replace(tzinfo=pytz.UTC).isoformat() or session_record['timestamp'].replace(tzinfo=pytz.UTC).isoformat(), 
+                                "time": (session_record.get('start_time') or session_record['timestamp']).replace(tzinfo=pytz.UTC).isoformat(), # fork: a message without start_time no longer stops the cycle
                                 "tags": {
                                     "Device": GARMIN_DEVICENAME,
                                     "Database_Name": INFLUXDB_DATABASE,
@@ -1123,7 +1129,7 @@ def fetch_activity_GPS(activityIDdict): # Uses FIT file by default, falls back t
                         if length_record.get('start_time') or length_record.get('timestamp'):
                             point = {
                                 "measurement": "ActivityLength",
-                                "time": length_record['start_time'].replace(tzinfo=pytz.UTC).isoformat() or length_record['timestamp'].replace(tzinfo=pytz.UTC).isoformat(), 
+                                "time": (length_record.get('start_time') or length_record['timestamp']).replace(tzinfo=pytz.UTC).isoformat(), # fork: a message without start_time no longer stops the cycle
                                 "tags": {
                                     "Device": GARMIN_DEVICENAME,
                                     "Database_Name": INFLUXDB_DATABASE,
@@ -1147,7 +1153,7 @@ def fetch_activity_GPS(activityIDdict): # Uses FIT file by default, falls back t
                         if lap_record.get('start_time') or lap_record.get('timestamp'):
                             point = {
                                 "measurement": "ActivityLap",
-                                "time": lap_record['start_time'].replace(tzinfo=pytz.UTC).isoformat() or lap_record['timestamp'].replace(tzinfo=pytz.UTC).isoformat(), 
+                                "time": (lap_record.get('start_time') or lap_record['timestamp']).replace(tzinfo=pytz.UTC).isoformat(), # fork: a message without start_time no longer stops the cycle
                                 "tags": {
                                     "Device": GARMIN_DEVICENAME,
                                     "Database_Name": INFLUXDB_DATABASE,
@@ -1180,10 +1186,15 @@ def fetch_activity_GPS(activityIDdict): # Uses FIT file by default, falls back t
                                     "Avg_Vertical_Oscillation": lap_record.get('avg_vertical_oscillation', None),
                                     "Avg_Stance_Time": lap_record.get('avg_stance_time', None),
                                     "Avg_Vertical_Ratio": lap_record.get('avg_vertical_ratio', None),
-                                    "Avg_Step_Length": lap_record.get('avg_step_length', None)
+                                    "Avg_Step_Length": lap_record.get('avg_step_length', None),
+                                    **workout.lap_fields(lap_record), # fork
                                 }
                             }
                             points_list.append(point)
+                    activity_tags = {"Device": GARMIN_DEVICENAME, "Database_Name": INFLUXDB_DATABASE, "ActivityID": activityID, "ActivitySelector": selector(activity_start_time, activity_type)} # fork
+                    workout_points = workout.points(activity_start_time, activity_type, activityID, all_laps_list, all_records_list, all_workout_steps_list, activity_tags) # fork
+                    if INFLUXDB_VERSION == '1': purge(influxdbclient, workout.MEASUREMENTS, activity_tags["ActivitySelector"]) # fork
+                    points_list.extend(workout_points) # fork
                     # Extract cycling dynamics and advanced power metrics
                     if 'cycling_dynamics' in FETCH_SELECTION:
                         cycling_point = _build_cycling_dynamics_point(
@@ -1217,10 +1228,10 @@ def fetch_activity_GPS(activityIDdict): # Uses FIT file by default, falls back t
                     logging.info(f"Success : Activity ID {activityID} stored in output file {tcx_path}")
             except requests.exceptions.Timeout as err:
                 logging.warning(f"Request timeout for fetching large activity record {activityID} - skipping record")
-                return []
+                continue # fork B8
             except Exception as err:
                 logging.exception(f"Unable to fetch TCX for activity record {activityID} : skipping record")
-                return []
+                continue # fork B8
 
             for activity in root.findall("tcx:Activities/tcx:Activity", ns):
                 activity_start_time = datetime.fromisoformat(activity.find("tcx:Id", ns).text.strip("Z"))
@@ -1324,6 +1335,7 @@ def get_training_status(date_str):
                 "maxTrainingLoadChronic": (ts_dict.get("acuteTrainingLoadDTO") or {}).get("maxTrainingLoadChronic"),
                 "minTrainingLoadChronic": (ts_dict.get("acuteTrainingLoadDTO") or {}).get("minTrainingLoadChronic"),
                 "dailyAcuteChronicWorkloadRatio": (ts_dict.get("acuteTrainingLoadDTO") or {}).get("dailyAcuteChronicWorkloadRatio"),
+                **snapshots.training_status_fields(ts_list_all, device_id), # fork
             }
             if ts_dict.get("timestamp") and any(value is not None for value in data_fields.values()):
                 points_list.append({
@@ -1336,6 +1348,7 @@ def get_training_status(date_str):
                     "fields": data_fields
                 })
                 logging.info(f"Success : Fetching Training Status for date {date_str}")
+    points_list += snapshots.heat_altitude(ts_list_all, {"Device": GARMIN_DEVICENAME, "Database_Name": INFLUXDB_DATABASE}) # fork
     return points_list
 
 # Contribution from PR #17 by @arturgoms 
@@ -1695,6 +1708,8 @@ def fetch_write_bulk(start_date_str, end_date_str):
     logging.info("Fetching data for the given period in reverse chronological order")
     time.sleep(3)
     write_points_to_influxdb(get_last_sync())
+    if 'zones' in FETCH_SELECTION: # fork
+        write_points_to_influxdb(snapshots.zones(garmin_obj, end_date_str, {"Device": GARMIN_DEVICENAME, "Database_Name": INFLUXDB_DATABASE}))
     for current_date in iter_days(start_date_str, end_date_str):
         repeat_loop = True
         while repeat_loop:
@@ -1763,6 +1778,8 @@ def fetch_write_bulk(start_date_str, end_date_str):
                     repeat_loop = False
                 else:
                     raise err
+    if INFLUXDB_VERSION == '1': # fork: weather and terrain, for this cycle's activities and any left behind
+        enrich.catch_up(influxdbclient, write_points_to_influxdb, {"Device": GARMIN_DEVICENAME, "Database_Name": INFLUXDB_DATABASE})
 
 
 if __name__ == "__main__":
