@@ -16,6 +16,7 @@ from __future__ import annotations
 import argparse
 import json
 import sys
+from dataclasses import dataclass
 from pathlib import Path
 
 from garmin_grafana.tools.readonly import ReadOnly, arguments, connect
@@ -35,26 +36,45 @@ def stored(db: ReadOnly) -> dict[str, dict[str, set[str]]]:
     return out
 
 
-def conflicts(schema: dict[str, dict[str, str]], target: dict[str, dict[str, set[str]]]) -> list[str]:
+@dataclass(frozen=True)
+class Conflict:
+    measurement: str
+    field: str
+    written: str
+    stored: frozenset[str]
+
+    def __str__(self) -> str:
+        return (f"{self.measurement}.{self.field}: the fork writes {self.written}, "
+                f"the database holds {', '.join(sorted(self.stored))}")
+
+
+def conflicts(schema: dict[str, dict[str, str]], target: dict[str, dict[str, set[str]]]) -> list[Conflict]:
+    """Every field the fork writes whose stored type is another one, or more than one."""
     found = []
     for measurement, fields in sorted(schema.items()):
         for name, kind in sorted(fields.items()):
             types = target.get(measurement, {}).get(name)
             if types and types != {kind}:
-                found.append(f"{measurement}.{name}: the fork writes {kind}, the database holds {', '.join(sorted(types))}")
-    for measurement, fields in sorted(target.items()):
-        for name, types in sorted(fields.items()):
-            if len(types) > 1:
-                found.append(f"{measurement}.{name}: the database already holds two types ({', '.join(sorted(types))})")
+                found.append(Conflict(measurement, name, kind, frozenset(types)))
     return found
+
+
+def mixed(target: dict[str, dict[str, set[str]]], schema: dict[str, dict[str, str]]) -> list[str]:
+    """Fields the fork does not write that the database already holds with two types: worth
+    knowing, not a reason to refuse a deploy."""
+    return [f"{m}.{f}: {', '.join(sorted(t))}" for m, fields in sorted(target.items()) for f, t in sorted(fields.items())
+            if len(t) > 1 and f not in schema.get(m, {})]
 
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     arguments(parser)
-    problems = conflicts(written(), stored(connect(parser.parse_args(argv))))
+    schema, target = written(), stored(connect(parser.parse_args(argv)))
+    problems = conflicts(schema, target)
     for problem in problems:
         print(problem)
+    for note in mixed(target, schema):
+        print(f"note, not written by the fork: {note}")
     print(f"type guard: {len(problems)} conflict(s)")
     return 1 if problems else 0
 

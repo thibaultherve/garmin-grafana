@@ -37,7 +37,8 @@ def test_the_guard_passes_on_what_the_fork_writes_and_fails_on_a_conflict(influx
     write_lines(influx, clean + "_conflict", "TrainingStatus,Device=x monthlyLoadAerobicLow=120i 1702339200000000000")
     found = typeguard.conflicts(written(), typeguard.stored(_db(influx, clean + "_conflict")))
 
-    assert found == ["TrainingStatus.monthlyLoadAerobicLow: the fork writes float, the database holds integer"]
+    assert [(c.measurement, c.field, c.written, c.stored) for c in found] == [
+        ("TrainingStatus", "monthlyLoadAerobicLow", "float", frozenset({"integer"}))]
 
 
 def test_the_check_finds_nothing_on_a_clean_replay(influx, clean):
@@ -51,17 +52,21 @@ def test_the_check_finds_exactly_the_seeded_duplicate_gap_and_orphan(influx, cle
     write_lines(influx, clean, "\n".join([
         # the run of the first day, written again under another device
         _trace(1000000003, doubled, 1702371363, device="Default"),
-        # an activity with a trace but no weather and no surface, and no marker saying why
+        # an activity with a summary and a trace, but no weather and no surface, and no marker
         _trace(1000000088, "20231213T100000UTC-walking", 1702461600),
+        "ActivitySummary,ActivityID=1000000088,ActivitySelector=20231213T100000UTC-walking,Device=Forerunner\\ 955 "
+        'activityType="walking",distance=1500.0,Activity_ID=1000000088i 1702461600000000000',
         # a stress sentinel stored as a value
         "StressIntraday,Device=Forerunner\\ 955 stressLevel=-2i 1702400000000000000",
+        # a series of an earlier companion, with a field no code writes any more
+        "TrainingStatus,Device=Forerunner\\ 955,source=fetch_garmin_extras load_aerobic_high=12.0 1702400000000000000",
     ]))
 
     report = cleanliness.check(_db(influx, clean))
 
     assert report.duplicates == {"ActivityGPS": 1}
     assert report.gaps == {"no weather": 1, "no surface": 1}
-    assert report.orphans == {"negative stress": 1}
+    assert report.orphans == {"negative stress": 1, "unwritten fields": 1, "companion series": 1}
 
 
 def test_both_tools_refuse_anything_but_a_read(influx, clean):

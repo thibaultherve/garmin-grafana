@@ -7,8 +7,9 @@
   activity, which Garmin files under `Default`) writes the activity a second time.
 - **Gaps**: an activity with a GPS trace but no weather or no surface, unless an
   `EnrichmentStatus` marker says why; an outdoor activity with a distance but no GPS trace.
-- **Orphans**: Garmin's negative "no measurement" codes stored as stress; fields and measurements
-  that no code of this fork writes (`schema.json`); the tag left by an earlier companion.
+- **Orphans**: data no code of this fork writes: Garmin's negative "no measurement" codes stored
+  as stress, fields and measurements outside `schema.json`, series tagged by an earlier companion.
+  Keys left in the index without any data are listed apart, as empty.
 
 It only reads, and always exits 0: it is a measure, not a gate.
 """
@@ -52,6 +53,9 @@ class Report:
     marked: dict[str, int] = field(default_factory=dict)
     orphans: dict[str, int] = field(default_factory=dict)
     orphan_examples: list[str] = field(default_factory=list)
+    #: Keys InfluxDB 1.x keeps in its index after their last point is gone. They hold no data and
+    #: mislead no reader; only rewriting the measurement would remove them.
+    empty: list[str] = field(default_factory=list)
 
     @property
     def totals(self) -> dict[str, int]:
@@ -85,12 +89,19 @@ def duplicates(db: ReadOnly, report: Report) -> None:
 
 
 def gaps(db: ReadOnly, report: Report) -> None:
-    traced = _selectors_with(db, "ActivityGPS", "Latitude")
     markers: dict[str, dict[str, str]] = defaultdict(dict)
     for tags, row in _grouped(db, 'SELECT last("status") FROM "EnrichmentStatus" GROUP BY "ActivitySelector", "Enrichment"'):
         markers[tags.get("Enrichment", "")][tags.get("ActivitySelector", "")] = row.get("last")
-    for kind, measurement, probe in (("weather", "ActivityWeather", "duration_min"),
-                                     ("surface", "ActivitySurface", "length_m")):
+    traced_ids = {tags.get("ActivityID") for tags, row in
+                  _grouped(db, 'SELECT count("Latitude") FROM "ActivityGPS" GROUP BY "ActivityID"') if row.get("count")}
+    summaries = {tags.get("ActivitySelector"): tags.get("ActivityID") for tags, _ in
+                 _grouped(db, 'SELECT count("activityType") FROM "ActivitySummary" GROUP BY "ActivitySelector", "ActivityID"')}
+    # The weather is filed under the summary's selector, the terrain under the trace's own.
+    expected = {
+        "weather": ({s for s, id_ in summaries.items() if id_ in traced_ids}, "ActivityWeather", "duration_min"),
+        "surface": (_selectors_with(db, "ActivityGPS", "Latitude"), "ActivitySurface", "length_m"),
+    }
+    for kind, (traced, measurement, probe) in expected.items():
         missing = traced - _selectors_with(db, measurement, probe)
         for status in (markers[kind].get(s) for s in missing if s in markers[kind]):
             report.marked[f"{kind}:{status}"] = report.marked.get(f"{kind}:{status}", 0) + 1
@@ -100,13 +111,11 @@ def gaps(db: ReadOnly, report: Report) -> None:
             report.gap_examples += [f"no {kind}: {s}" for s in unmarked[:EXAMPLES]]
     # Matched by activity id: the GPS selector starts at the first record, which can come a few
     # seconds after the summary's start.
-    with_gps = {tags.get("ActivityID") for tags, row in
-                _grouped(db, 'SELECT count("DurationSeconds") FROM "ActivityGPS" GROUP BY "ActivityID"') if row.get("count")}
     outdoor_without_gps = []
     for tags, row in _grouped(db, 'SELECT "distance", "activityType" FROM "ActivitySummary" WHERE '
                                   '"activityType" != \'No Activity\' AND "distance" > 0 GROUP BY "ActivitySelector", "ActivityID"'):
         sport = row.get("activityType") or ""
-        if terrain.wanted(sport) and not any(word in sport for word in INDOOR) and tags.get("ActivityID") not in with_gps:
+        if terrain.wanted(sport) and not any(word in sport for word in INDOOR) and tags.get("ActivityID") not in traced_ids:
             outdoor_without_gps.append(tags.get("ActivitySelector", ""))
     if outdoor_without_gps:
         report.gaps["no GPS"] = len(outdoor_without_gps)
@@ -127,13 +136,20 @@ def orphans(db: ReadOnly, report: Report) -> None:
         for name in sorted(set(fields) - set(schema[measurement])):
             count = db.rows(f'SELECT count("{name}") FROM "{measurement}"')
             points = int(count[0]["count"]) if count else 0
-            key = "unwritten fields with data" if points else "unwritten fields without data"
-            report.orphans[key] = report.orphans.get(key, 0) + 1
-            report.orphan_examples.append(f"field {measurement}.{name} ({points} points)")
-    tagged = db.rows(f'SHOW TAG VALUES WITH KEY = "{COMPANION_TAG}"')
-    if tagged:
-        report.orphans["companion tag values"] = len(tagged)
-        report.orphan_examples += [f"tag {COMPANION_TAG}={row['value']}" for row in tagged[:EXAMPLES]]
+            if points:
+                report.orphans["unwritten fields"] = report.orphans.get("unwritten fields", 0) + 1
+                report.orphan_examples.append(f"field {measurement}.{name} ({points} points)")
+            else:
+                report.empty.append(f"field {measurement}.{name}")
+    for (measurement, _), rows in db.query(f'SHOW TAG VALUES WITH KEY = "{COMPANION_TAG}"').items():
+        for row in rows:
+            value = row["value"]
+            data = db.rows(f"SELECT count(*) FROM \"{measurement}\" WHERE \"{COMPANION_TAG}\" = '{value}'")
+            if data and any(v for k, v in data[0].items() if k != "time"):
+                report.orphans["companion series"] = report.orphans.get("companion series", 0) + 1
+                report.orphan_examples.append(f"series {measurement},{COMPANION_TAG}={row['value']}")
+            else:
+                report.empty.append(f"tag {measurement}.{COMPANION_TAG}={row['value']}")
 
 
 def check(db: ReadOnly) -> Report:
@@ -160,6 +176,9 @@ def main(argv: list[str] | None = None) -> int:
         for example in examples:
             print(f"    {example}")
     print(f"Marked, not gaps: {json.dumps(report.marked)}")
+    print(f"Empty keys, no data: {len(report.empty)}")
+    for key in report.empty:
+        print(f"    {key}")
     return 0
 
 

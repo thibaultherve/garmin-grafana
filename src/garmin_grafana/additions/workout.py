@@ -15,14 +15,26 @@ never written: it has no time of its own, and would land on another step's point
 from __future__ import annotations
 
 from dataclasses import dataclass
+import logging
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
-from garmin_grafana.additions.points import point
+from garmin_grafana.additions.points import point, purge
 
 MEASUREMENTS = ("WorkoutStep", "WorkoutTarget")
 #: Below this speed a second is a pause, and would pull the step's average pace toward zero.
 MOVING_SPEED = 0.5
+
+
+def _number(value: Any) -> int | float | None:
+    """A FIT value as a number, or `None`: fitparse turns some raw values into words
+    (`'bpm_offset'` for a heart-rate target of 100, `'mask'` for an index of 4095)."""
+    return value if isinstance(value, (int, float)) and not isinstance(value, bool) else None
+
+
+def _step_index(lap: dict[str, Any]) -> int | None:
+    value = _number(lap.get("wkt_step_index"))
+    return int(value) if value is not None else None
 
 
 def lap_fields(lap: dict[str, Any]) -> dict[str, Any]:
@@ -30,8 +42,25 @@ def lap_fields(lap: dict[str, Any]) -> dict[str, Any]:
     return {
         "Intensity": str(lap["intensity"]) if lap.get("intensity") is not None else None,
         "LapTrigger": str(lap["lap_trigger"]) if lap.get("lap_trigger") is not None else None,
-        "WktStepIndex": int(lap["wkt_step_index"]) if lap.get("wkt_step_index") is not None else None,
+        "WktStepIndex": _step_index(lap),
     }
+
+
+def refresh(client: Any, start: datetime, activity_type: str, activity_id: Any, laps: list[dict[str, Any]],
+            records: list[dict[str, Any]], steps: list[dict[str, Any]], tags: dict[str, Any]) -> list[dict[str, Any]]:
+    """The activity's workout points, its previous ones deleted; nothing if anything fails.
+
+    Never raises: the activity's GPS, laps and summary must be written even when its workout
+    cannot be read. `client` is `None` when the database cannot delete (InfluxDB 3).
+    """
+    try:
+        out = points(start, activity_type, activity_id, laps, records, steps, tags)
+        if client is not None:
+            purge(client, MEASUREMENTS, tags["ActivitySelector"])
+        return out
+    except Exception as err:
+        logging.warning(f"Workout of activity {activity_id} skipped: {err}")
+        return []
 
 
 @dataclass
@@ -47,10 +76,10 @@ def _utc(value: datetime) -> datetime:
 
 def occurrences(laps: list[dict[str, Any]]) -> list[Occurrence]:
     out: list[Occurrence] = []
-    ordered = sorted((lap for lap in laps if lap.get("start_time") is not None and lap.get("wkt_step_index") is not None),
+    ordered = sorted((lap for lap in laps if lap.get("start_time") is not None and _step_index(lap) is not None),
                      key=lambda lap: lap["start_time"])
     for lap in ordered:
-        step = int(lap["wkt_step_index"])
+        step = _step_index(lap)
         start = _utc(lap["start_time"])
         end = start + timedelta(seconds=lap.get("total_elapsed_time") or 0)
         if out and out[-1].step == step:
@@ -74,9 +103,9 @@ def _bounds(step: dict[str, Any], kind: str) -> tuple[int | None, int | None]:
     own = {"hr": "custom_target_heart_rate", "cadence": "custom_target_cadence", "power": "custom_target_power"}[kind]
     out = []
     for side in ("low", "high"):
-        value = step.get(f"{own}_{side}")
+        value = _number(step.get(f"{own}_{side}"))
         if value is None:
-            value = step.get(f"custom_target_value_{side}")
+            value = _number(step.get(f"custom_target_value_{side}"))
         if value is None or value <= 0:
             out.append(None)
         elif kind == "power" and value >= 1000:

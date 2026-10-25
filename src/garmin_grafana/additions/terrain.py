@@ -162,7 +162,9 @@ def match(trace: Trace) -> list[dict[str, Any]]:
         response = requests.post(url, json=body, timeout=90)
     except requests.RequestException as err:
         raise ValhallaUnavailable(str(err)) from err
-    if 400 <= response.status_code < 500:
+    # Valhalla answers 400 to a trace it read and could not match; any other refusal (a proxy's
+    # 404, a 429) says nothing about the trace, and is retried.
+    if response.status_code == 400:
         raise Unmatched(response.text[:200])
     try:
         response.raise_for_status()

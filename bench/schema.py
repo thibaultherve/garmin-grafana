@@ -24,7 +24,7 @@ DECLARED = {
     "WorkoutTarget": {"TargetLowBPM": "integer", "TargetHighBPM": "integer",
                       "TargetLowW": "integer", "TargetHighW": "integer", "TargetLowRPM": "integer",
                       "TargetHighRPM": "integer", "StepAvgPower": "float"},
-    "EnrichmentStatus": {"status": "string", "attempts": "integer", "detail": "string"},
+    "EnrichmentStatus": {"status": "string", "attempts": "integer", "detail": "string", "last_attempt_s": "integer"},
     "HeatAltitudeAcclimation": {"altitudeTrend": "string"},
     # Upstream, filled by older or rarer outings: the TCX fallback, swims, a cycling VO2max.
     "ActivityGPS": {"lap": "integer"},

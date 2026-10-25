@@ -20,6 +20,7 @@ import pytest
 import requests
 
 from bench.influx import Influx
+from bench.replay import Recording
 
 ROOT = Path(__file__).resolve().parents[1]
 FIXTURES = ROOT / "tests" / "fixtures" / "recorded"
@@ -98,3 +99,14 @@ def write_lines(influx: Influx, db: str, lines: str) -> None:
     """Seed a database with line protocol, nanosecond timestamps."""
     influx.query(db, f'CREATE DATABASE "{db}"', method="POST")
     requests.post(f"http://{influx.address}/write", params={"db": db}, data=lines.encode(), timeout=30).raise_for_status()
+
+
+def rewrite_garmin(fixtures: Path, path_part: str, change) -> None:
+    """Change the recorded Garmin answers whose path contains `path_part`: a case the real outings
+    do not hold, built from them."""
+    recording = Recording(fixtures)
+    exchanges = recording.lines("garmin.jsonl")
+    for exchange in exchanges:
+        if path_part in exchange["path"] and "body" in exchange:
+            exchange["body"] = json.dumps(change(json.loads(exchange["body"])))
+    recording.write_lines("garmin.jsonl", exchanges)

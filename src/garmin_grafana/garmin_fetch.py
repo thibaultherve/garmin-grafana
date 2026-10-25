@@ -14,8 +14,8 @@ from garminconnect import (
     GarminConnectConnectionError,
     GarminConnectTooManyRequestsError,
 )
-from garmin_grafana.additions import enrich, snapshots, workout  # this fork's additions, see PATCHES.md
-from garmin_grafana.additions.points import purge, selector
+from garmin_grafana.additions import enrich, snapshots, workout # fork: see PATCHES.md
+from garmin_grafana.additions.points import selector # fork
 garmin_obj = None
 banner_text = """
 
@@ -601,8 +601,8 @@ def get_intraday_br(date_str):
 # %%
 def get_intraday_hrv(date_str):
     points_list = []
-    hrv_data = garmin_obj.get_hrv_data(date_str) or {}
-    hrv_list = hrv_data.get('hrvReadings') or []
+    hrv_data = garmin_obj.get_hrv_data(date_str) or {} # fork: the summary is read below
+    hrv_list = hrv_data.get('hrvReadings') or [] # fork
     for entry in hrv_list:
         if entry.get('hrvValue'):
             points_list.append({
@@ -1186,15 +1186,13 @@ def fetch_activity_GPS(activityIDdict): # Uses FIT file by default, falls back t
                                     "Avg_Vertical_Oscillation": lap_record.get('avg_vertical_oscillation', None),
                                     "Avg_Stance_Time": lap_record.get('avg_stance_time', None),
                                     "Avg_Vertical_Ratio": lap_record.get('avg_vertical_ratio', None),
-                                    "Avg_Step_Length": lap_record.get('avg_step_length', None),
+                                    "Avg_Step_Length": lap_record.get('avg_step_length', None), # fork: comma
                                     **workout.lap_fields(lap_record), # fork
                                 }
                             }
                             points_list.append(point)
                     activity_tags = {"Device": GARMIN_DEVICENAME, "Database_Name": INFLUXDB_DATABASE, "ActivityID": activityID, "ActivitySelector": selector(activity_start_time, activity_type)} # fork
-                    workout_points = workout.points(activity_start_time, activity_type, activityID, all_laps_list, all_records_list, all_workout_steps_list, activity_tags) # fork
-                    if INFLUXDB_VERSION == '1': purge(influxdbclient, workout.MEASUREMENTS, activity_tags["ActivitySelector"]) # fork
-                    points_list.extend(workout_points) # fork
+                    points_list.extend(workout.refresh(influxdbclient if INFLUXDB_VERSION == '1' else None, activity_start_time, activity_type, activityID, all_laps_list, all_records_list, all_workout_steps_list, activity_tags)) # fork
                     # Extract cycling dynamics and advanced power metrics
                     if 'cycling_dynamics' in FETCH_SELECTION:
                         cycling_point = _build_cycling_dynamics_point(
@@ -1709,7 +1707,7 @@ def fetch_write_bulk(start_date_str, end_date_str):
     time.sleep(3)
     write_points_to_influxdb(get_last_sync())
     if 'zones' in FETCH_SELECTION: # fork
-        write_points_to_influxdb(snapshots.zones(garmin_obj, end_date_str, {"Device": GARMIN_DEVICENAME, "Database_Name": INFLUXDB_DATABASE}))
+        write_points_to_influxdb(snapshots.zones(garmin_obj, end_date_str, {"Device": GARMIN_DEVICENAME, "Database_Name": INFLUXDB_DATABASE})) # fork
     for current_date in iter_days(start_date_str, end_date_str):
         repeat_loop = True
         while repeat_loop:
@@ -1779,7 +1777,7 @@ def fetch_write_bulk(start_date_str, end_date_str):
                 else:
                     raise err
     if INFLUXDB_VERSION == '1': # fork: weather and terrain, for this cycle's activities and any left behind
-        enrich.catch_up(influxdbclient, write_points_to_influxdb, {"Device": GARMIN_DEVICENAME, "Database_Name": INFLUXDB_DATABASE})
+        enrich.catch_up(influxdbclient, {"Device": GARMIN_DEVICENAME, "Database_Name": INFLUXDB_DATABASE}) # fork
 
 
 if __name__ == "__main__":

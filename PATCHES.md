@@ -17,7 +17,7 @@ each marked `# fork` (`git grep -n "# fork"` lists them all).
 | Structured workout | `workout.points` | `WorkoutStep` (one point per executed step), `WorkoutTarget` (per second: target band and step averages); the activity's two series are deleted before every rewrite | Skopia, garmin-toolbox, Grafana activity/cycling | None |
 | Weather | `weather`, run by `enrich` | `ActivityWeather` from the Open-Meteo archive: start, `mid_` and `end_` samples with a WBGT estimate; selection key `weather` | Skopia, coach MCP, Grafana activity/cycling/fitness | Only the watch sensor, `ActivityGPS.Temperature` |
 | Terrain | `terrain`, run by `enrich` | `ActivityGrade` (100 m bins, from the watch's altitude, without Valhalla), `ActivitySurface` and `ActivityTrack` (Valhalla `trace_attributes`, plausibility gate 0.6-1.4); `ENRICH_SURFACE_VALHALLA`, `VALHALLA_URL`, `VALHALLA_MAP_BBOX` | Skopia, coach MCP, Grafana activity/cycling | None (open upstream PR #261 purges series on refetch, close in spirit) |
-| Catch-up of enrichments | `enrich.catch_up` | `EnrichmentStatus` markers (`failed`, retried up to 10 times; `out_of_map`, `unmatched`, `excluded`, `too_short`, `no_trace`, never retried); runs at the end of every cycle | The cleanliness check | None |
+| Catch-up of enrichments | `enrich.catch_up` | `EnrichmentStatus` markers (`failed`: retried after 1 h, then twice as long each time up to a day, 15 times in all, about eleven days; `out_of_map`, `unmatched`, `excluded`, `too_short`, `no_trace`: never retried); runs at the end of every cycle, never stops it. The weather is filed under the summary's selector, the terrain under the trace's | The cleanliness check | None |
 
 ## Fixes kept on upstream's code
 

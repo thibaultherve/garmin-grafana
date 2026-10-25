@@ -222,6 +222,7 @@
  "EnrichmentStatus": {
   "attempts": "integer",
   "detail": "string",
+  "last_attempt_s": "integer",
   "status": "string"
  },
  "FitnessAge": {

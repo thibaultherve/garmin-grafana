@@ -50,5 +50,10 @@ def purge(client: Any, measurements: Iterable[str], activity_selector: str) -> N
     a second series next to the first one instead of replacing it.
     """
     for measurement in measurements:
-        client.query(f"DELETE FROM \"{measurement}\" WHERE \"ActivitySelector\" = '{activity_selector}'",
+        client.query(f"DELETE FROM \"{measurement}\" WHERE \"ActivitySelector\" = '{quote(activity_selector)}'",
                      method="POST")
+
+
+def quote(value: str) -> str:
+    """A value for an InfluxQL string literal."""
+    return value.replace("\\", "\\\\").replace("'", "\\'")

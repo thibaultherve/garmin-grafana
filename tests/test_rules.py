@@ -9,8 +9,8 @@ import zipfile
 from bench.compare import compare
 from bench.fit import blank_field
 from bench.replay import OPEN_METEO, VALHALLA, Recording
-from conftest import (DAY_LONG, DAY_STRUCTURED, DAY_TWO_GPS, DAYS, FIXTURES, RUN_ID, WALK_ID, count, cycle, rows,
-                      run, write_lines)
+from conftest import (DAY_LONG, DAY_STRUCTURED, DAY_TWO_GPS, DAYS, FIXTURES, RUN_ID, WALK_ID, count, cycle,
+                      rewrite_garmin, rows, run, write_lines)
 
 LAP, LAP_START_TIME = 19, 2
 
@@ -110,3 +110,41 @@ def test_a_sport_excluded_on_purpose_is_not_sent_to_valhalla(influx, db, tmp_pat
     marks = {r["status"] for r in rows(influx, db, f"SELECT \"status\" FROM \"EnrichmentStatus\" WHERE \"ActivitySelector\" = '{ski}' AND \"Enrichment\" = 'surface'")}
     assert marks == {"excluded"}
 
+
+
+def test_a_snapshot_sentinel_or_null_leaves_the_field_absent(influx, db, fixtures_copy, tmp_path):
+    def sentinel_load(status):
+        for device in status["mostRecentTrainingLoadBalance"]["metricsTrainingLoadBalanceDTOMap"].values():
+            device["monthlyLoadAerobicLow"] = -1
+        return status
+
+    def null_average(hrv):
+        hrv["hrvSummary"]["weeklyAvg"] = None
+        return hrv
+
+    rewrite_garmin(fixtures_copy, "trainingstatus/aggregated", sentinel_load)
+    rewrite_garmin(fixtures_copy, "/hrv-service/hrv/", null_average)
+    run(influx, db, [cycle(DAY_LONG)], fixtures=fixtures_copy, tmp=tmp_path)
+
+    assert count(influx, db, 'SELECT count("monthlyLoadAerobicHigh") FROM "TrainingStatus"') == 1
+    assert count(influx, db, 'SELECT count("monthlyLoadAerobicLow") FROM "TrainingStatus"') == 0
+    assert count(influx, db, 'SELECT count("lastNightAvg") FROM "HRVStatus"') == 1
+    assert count(influx, db, 'SELECT count("weeklyAvg") FROM "HRVStatus"') == 0
+
+
+def test_the_weather_is_filed_under_the_summary_when_the_trace_starts_later(influx, db, fixtures_copy, tmp_path):
+    # Garmin's start three seconds before the watch's first record: two selectors for one run.
+    def earlier_start(activities):
+        for activity in activities:
+            if activity["activityId"] == RUN_ID:
+                activity["startTimeGMT"] = activity["startTimeGMT"][:-2] + "00"
+        return activities
+
+    rewrite_garmin(fixtures_copy, "activitylist-service", earlier_start)
+    run(influx, db, [cycle(DAY_TWO_GPS)], fixtures=fixtures_copy, tmp=tmp_path)
+
+    weather = {r["ActivitySelector"]: r["duration_min"] for r in
+               rows(influx, db, 'SELECT "duration_min" FROM "ActivityWeather" GROUP BY "ActivitySelector"')}
+    assert weather == {"20231212T085600UTC-running": 37.5, "20231212T093535UTC-walking": 57.3}
+    surface = "SELECT count(\"length_m\") FROM \"ActivitySurface\" WHERE \"ActivitySelector\" = '20231212T085603UTC-running'"
+    assert count(influx, db, surface) > 0

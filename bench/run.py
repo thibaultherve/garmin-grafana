@@ -70,6 +70,8 @@ def configure(influx: str, db: str, extra_env: dict[str, str]) -> None:
         "VALHALLA_URL": "http://valhalla:8002",
         # The fixtures were moved far from the real map: the whole world is the bench's map.
         "VALHALLA_MAP_BBOX": "-180,-90,180,90",
+        # A bench cycle follows the previous one at once: a failed enrichment is retried at once.
+        "ENRICH_RETRY_AFTER_S": "0",
         "RATE_LIMIT_CALLS_SECONDS": "0",
         "USER_TIMEZONE": "Europe/Paris",
         "LOG_LEVEL": "WARNING",

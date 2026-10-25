@@ -16,13 +16,17 @@ how.
   58 activities had no surface and nothing would ever retry them. Now the end of every cycle lists
   the activities with a trace in `ActivityGPS` and no `ActivityWeather` or `ActivitySurface`, and
   completes them from the stored trace. The activity just fetched goes through the same path as one
-  left behind a week ago, so there is one path to test. The points are the same as the archived
+  left behind a week ago, so there is one path to test. ⚠️ Each is filed under the selector its
+  readers use: the weather under `ActivitySummary`'s (Garmin's start time), the terrain under
+  `ActivityGPS`'s (the first FIT record). The two differ by a few seconds on some activities. The points are the same as the archived
   fork's: the stored trace holds exactly the coordinates and altitudes the FIT gave.
 
 - **D3** **What cannot complete is marked, not retried blindly.** An `EnrichmentStatus` point says
-  why an activity has no weather or no surface. `failed` (the service did not answer) is retried
-  on the next cycles, up to ten times; `out_of_map`, `unmatched`, `excluded`, `too_short` and
-  `no_trace` are final, because sending the trace again would give the same answer. The routing
+  why an activity has no weather or no surface. `failed` (a service did not answer, or the write
+  was refused) is retried after an hour, then twice as long each time up to a day, fifteen times:
+  an outage of a week is caught up, a broken setting does not hammer a service forever.
+  `out_of_map`, `unmatched` (Valhalla's 400), `excluded`, `too_short` and `no_trace` are final,
+  because sending the trace again would give the same answer. The routing
   map is a bounding box (`VALHALLA_MAP_BBOX`, France by default): a trace outside it is never sent.
   The grade needs no map and is written even when Valhalla fails.
 
