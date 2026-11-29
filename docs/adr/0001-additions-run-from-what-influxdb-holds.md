@@ -26,7 +26,8 @@ how.
   was refused) is retried after an hour, then twice as long each time up to a day, fifteen times:
   an outage of a week is caught up, a broken setting does not hammer a service forever.
   `out_of_map`, `unmatched` (Valhalla's 400), `excluded`, `too_short` and `no_trace` are final,
-  because sending the trace again would give the same answer. The routing
+  because sending the trace again would give the same answer. The evaluation adds `awaiting`
+  (a recent outing with no answer yet, retried like `failed`) and `unanswered` (final). The routing
   map is a bounding box (`VALHALLA_MAP_BBOX`, France by default): a trace outside it is never sent.
   The grade needs no map and is written even when Valhalla fails.
 

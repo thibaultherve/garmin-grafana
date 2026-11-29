@@ -9,7 +9,9 @@ from conftest import DAYS, cycle, run
 #: The decided differences, and nothing else.
 #: - `CyclingDynamics` is upstream's measurement, which the first patch had erased.
 #: - The zone snapshots are dated by the day the cycle fetched, no longer by the clock.
-DECIDED = {"CyclingDynamics", "HRZones", "PowerZones"}
+#: - The summaries gain the athlete's evaluation, and nothing else.
+DECIDED = {"CyclingDynamics", "HRZones", "PowerZones", "ActivitySummary"}
+EVALUATION = {"directWorkoutFeel", "directWorkoutRpe", "directWorkoutComplianceScore"}
 
 
 def test_both_branches_write_the_same_points_but_for_the_decided_differences(influx, db, archive, tmp_path):
@@ -23,3 +25,6 @@ def test_both_branches_write_the_same_points_but_for_the_decided_differences(inf
     assert report["CyclingDynamics"].only_old == 0
     for zones in ("HRZones", "PowerZones"):
         assert not (report[zones].fields_changed or report[zones].fields_only_old or report[zones].fields_only_new)
+    summary = report["ActivitySummary"]
+    assert set(summary.fields_only_new) == EVALUATION
+    assert not (summary.only_old or summary.only_new or summary.fields_changed or summary.fields_only_old)

@@ -5,8 +5,9 @@
 - **Duplicates**: an activity whose series exist twice in one measurement, under two `Device`
   tags. The tag follows the watch last synced, so a refetch after a change of device (or a manual
   activity, which Garmin files under `Default`) writes the activity a second time.
-- **Gaps**: an activity with a GPS trace but no weather or no surface, unless an
-  `EnrichmentStatus` marker says why; an outdoor activity with a distance but no GPS trace.
+- **Gaps**: an activity with a GPS trace but no weather or no surface, or a summary with no
+  evaluation, unless an `EnrichmentStatus` marker says why; an outdoor activity with a distance but
+  no GPS trace.
 - **Orphans**: data no code of this fork writes: Garmin's negative "no measurement" codes stored
   as stress, fields and measurements outside `schema.json`, series tagged by an earlier companion.
   Keys left in the index without any data are listed apart, as empty.
@@ -23,7 +24,7 @@ from collections import defaultdict
 from dataclasses import asdict, dataclass, field
 from typing import Any
 
-from garmin_grafana.additions import terrain
+from garmin_grafana.additions import evaluation, terrain
 from garmin_grafana.tools.readonly import ReadOnly, arguments, connect
 from garmin_grafana.tools.typeguard import stored, written
 
@@ -96,13 +97,19 @@ def gaps(db: ReadOnly, report: Report) -> None:
                   _grouped(db, 'SELECT count("Latitude") FROM "ActivityGPS" GROUP BY "ActivityID"') if row.get("count")}
     summaries = {tags.get("ActivitySelector"): tags.get("ActivityID") for tags, _ in
                  _grouped(db, 'SELECT count("activityType") FROM "ActivitySummary" GROUP BY "ActivitySelector", "ActivityID"')}
+    outings = {tags.get("ActivitySelector") for tags, _ in _grouped(
+        db, "SELECT count(\"activityType\") FROM \"ActivitySummary\" WHERE \"activityType\" != 'No Activity' "
+            "GROUP BY \"ActivitySelector\"")}
+    evaluated = set().union(*(_selectors_with(db, "ActivitySummary", f) for f in evaluation.FIELDS))
     # The weather is filed under the summary's selector, the terrain under the trace's own.
     expected = {
-        "weather": ({s for s, id_ in summaries.items() if id_ in traced_ids}, "ActivityWeather", "duration_min"),
-        "surface": (_selectors_with(db, "ActivityGPS", "Latitude"), "ActivitySurface", "length_m"),
+        "weather": ({s for s, id_ in summaries.items() if id_ in traced_ids},
+                    _selectors_with(db, "ActivityWeather", "duration_min")),
+        "surface": (_selectors_with(db, "ActivityGPS", "Latitude"), _selectors_with(db, "ActivitySurface", "length_m")),
+        "evaluation": (outings, evaluated),
     }
-    for kind, (traced, measurement, probe) in expected.items():
-        missing = traced - _selectors_with(db, measurement, probe)
+    for kind, (wanted, done) in expected.items():
+        missing = wanted - done
         for status in (markers[kind].get(s) for s in missing if s in markers[kind]):
             report.marked[f"{kind}:{status}"] = report.marked.get(f"{kind}:{status}", 0) + 1
         unmarked = sorted(s for s in missing if s not in markers[kind])
