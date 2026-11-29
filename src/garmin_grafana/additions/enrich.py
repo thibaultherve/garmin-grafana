@@ -1,7 +1,9 @@
-"""The enrichments of an outing — weather and terrain — run from what InfluxDB already holds.
+"""The enrichments of an outing — weather, terrain and the athlete's evaluation — run from what
+InfluxDB already holds.
 
 Each fetch cycle ends with `catch_up`: it completes the activities that have a GPS trace but no
-`ActivityWeather` or no `ActivitySurface` yet. The activity fetched a minute earlier is one of
+`ActivityWeather` or no `ActivitySurface` yet, and every activity whose summary holds no evaluation
+(`evaluation`). The activity fetched a minute earlier is one of
 them, so there is one path, whether the enrichment runs right after the fetch or a week later
 because Valhalla was down.
 
@@ -9,13 +11,15 @@ because Valhalla was down.
 the watch's first record comes a few seconds after Garmin's start time:
 - the weather under `ActivitySummary`'s selector (Garmin's `startTimeGMT`);
 - the terrain under `ActivityGPS`'s selector (the first FIT record).
+The evaluation is merged into the `ActivitySummary` point itself.
 
 An enrichment writes all of its points or none, after deleting the activity's previous ones. When
 it cannot complete, it leaves an `EnrichmentStatus` point on the activity:
 - `failed` (a service did not answer, or the write was refused): tried again on later cycles,
   waiting longer each time, `MAX_ATTEMPTS` times in all — about eleven days;
-- `out_of_map`, `unmatched`, `excluded`, `too_short`, `no_trace`: final, because sending the
-  same trace again would get the same answer.
+- `awaiting`: Garmin holds no evaluation of a recent outing yet; retried like `failed`;
+- `out_of_map`, `unmatched`, `excluded`, `too_short`, `no_trace`, `unanswered` (no evaluation of
+  an outing past the answer window): final, because asking again would get the same answer.
 A later success deletes the marker.
 """
 
@@ -27,19 +31,22 @@ import time
 from dataclasses import dataclass
 from typing import Any
 
-from garmin_grafana.additions import terrain, weather
+from garmin_grafana.additions import evaluation, terrain, weather
 from garmin_grafana.additions.points import point, purge, quote, selector_sport, selector_start
 
 STATUS = "EnrichmentStatus"
 WEATHER = "weather"
 SURFACE = "surface"
+EVALUATION = "evaluation"
 MAX_ATTEMPTS = 15
 #: The first retry waits this long, each next one twice as long, never more than a day.
 RETRY_AFTER_S = int(os.getenv("ENRICH_RETRY_AFTER_S", "3600"))
 MAX_WAIT_S = 86400
 #: Enough for a day of outings plus a backlog, without one cycle running for an hour.
 MAX_PER_CYCLE = 25
-FINAL = {"out_of_map", "unmatched", "excluded", "too_short", "no_trace"}
+FINAL = {"out_of_map", "unmatched", "excluded", "too_short", "no_trace", "unanswered"}
+#: Between two calls to Garmin: a backfill is a loop, which is the shape a rate limiter notices.
+GARMIN_PAUSE_S = 2
 WRITE_CHUNK = 20000
 
 
@@ -59,10 +66,13 @@ class Summary:
     duration_s: float
 
 
-def _enabled() -> set[str]:
+def _enabled(garmin: Any) -> set[str]:
     out = set()
-    if "weather" in os.getenv("FETCH_SELECTION", ""):
+    selection = os.getenv("FETCH_SELECTION", "").split(",")
+    if "weather" in selection:
         out.add(WEATHER)
+    if "activity" in selection and garmin is not None:
+        out.add(EVALUATION)
     if os.getenv("ENRICH_SURFACE_VALHALLA") in ("True", "true", "TRUE", "t", "T", "yes", "Yes", "YES", "1"):
         out.add(SURFACE)
     return out
@@ -123,13 +133,14 @@ def _clear(client: Any, selector: str, enrichment: str) -> None:
                  f"AND \"Enrichment\" = '{enrichment}'", method="POST")
 
 
-def catch_up(client: Any, base_tags: dict[str, Any]) -> None:
-    """Complete every activity that has a trace and lacks an enrichment, newest first.
+def catch_up(client: Any, base_tags: dict[str, Any], garmin: Any = None) -> None:
+    """Complete every activity that lacks an enrichment, newest first.
 
-    Never raises: an enrichment is worth less than the cycle that fetched the day.
+    Never raises: an enrichment is worth less than the cycle that fetched the day. ⚠️ The first
+    refusal from Garmin ends the cycle's evaluations: asking again at once is what locks a token.
     """
     try:
-        enabled = _enabled()
+        enabled = _enabled(garmin)
         if not enabled:
             return
         statuses, now = _statuses(client), time.time()
@@ -143,21 +154,34 @@ def catch_up(client: Any, base_tags: dict[str, Any]) -> None:
         if SURFACE in enabled:
             traced = _tag_values(client, "ActivityGPS", "ActivitySelector")
             todo += [(s, SURFACE) for s in traced - _tag_values(client, "ActivitySurface", "ActivitySelector")]
+        unevaluated: dict[str, dict[str, Any]] = {}
+        if EVALUATION in enabled:
+            unevaluated = evaluation.pending(client)
+            todo += [(s, EVALUATION) for s in unevaluated]
         todo = [(s, kind) for s, kind in sorted(todo, reverse=True) if _due(statuses.get((s, kind)), now)]
     except Exception as err:
         logging.warning(f"Enrichment catch-up skipped: {err}")
         return
+    asked_garmin, garmin_refused = False, False
     for selector, kind in todo[:MAX_PER_CYCLE]:
+        if kind == EVALUATION and garmin_refused:
+            continue
         attempts = int((statuses.get((selector, kind)) or {}).get("attempts") or 0) + 1
         try:
             if kind == WEATHER:
                 _weather(client, base_tags, summaries[selector])
-            else:
+            elif kind == SURFACE:
                 _surface(client, base_tags, selector)
+            else:
+                if asked_garmin:
+                    time.sleep(GARMIN_PAUSE_S)
+                asked_garmin = True
+                _evaluation(client, garmin, selector, unevaluated[selector])
             _clear(client, selector, kind)
         except Incomplete as err:
             _record(client, base_tags, selector, kind, err.status, attempts, str(err))
         except Exception as err:  # a service or a write: worth trying again later
+            garmin_refused = garmin_refused or kind == EVALUATION
             _record(client, base_tags, selector, kind, "failed", attempts, str(err))
 
 
@@ -183,6 +207,15 @@ def _weather(client: Any, base_tags: dict[str, Any], summary: Summary) -> None:
     purge(client, ["ActivityWeather"], summary.selector)
     _write(client, [weather_point])
     logging.info(f"Weather: {summary.selector} -> {weather_point['fields'].get('temperature_c', '?')} °C at the start")
+
+
+def _evaluation(client: Any, garmin: Any, selector: str, summary: dict[str, Any]) -> None:
+    try:
+        evaluation_point = evaluation.evaluation_point(garmin, selector, summary)
+    except evaluation.Unanswered as err:
+        raise Incomplete("unanswered" if err.final else "awaiting", str(err)) from err
+    _write(client, [evaluation_point])
+    logging.info(f"Evaluation of {selector}: {evaluation_point['fields']}")
 
 
 def _surface(client: Any, base_tags: dict[str, Any], selector: str) -> None:

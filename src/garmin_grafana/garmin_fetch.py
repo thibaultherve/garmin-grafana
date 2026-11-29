@@ -1776,8 +1776,8 @@ def fetch_write_bulk(start_date_str, end_date_str):
                     repeat_loop = False
                 else:
                     raise err
-    if INFLUXDB_VERSION == '1': # fork: weather and terrain, for this cycle's activities and any left behind
-        enrich.catch_up(influxdbclient, {"Device": GARMIN_DEVICENAME, "Database_Name": INFLUXDB_DATABASE}) # fork
+    if INFLUXDB_VERSION == '1': # fork: weather, terrain and evaluation, for this cycle's activities and any left behind
+        enrich.catch_up(influxdbclient, {"Device": GARMIN_DEVICENAME, "Database_Name": INFLUXDB_DATABASE}, garmin_obj) # fork
 
 
 if __name__ == "__main__":
