@@ -68,7 +68,7 @@ class Summary:
 
 def _enabled(garmin: Any) -> set[str]:
     out = set()
-    selection = os.getenv("FETCH_SELECTION", "").split(",")
+    selection = {key.strip() for key in os.getenv("FETCH_SELECTION", "").split(",")}
     if "weather" in selection:
         out.add(WEATHER)
     if "activity" in selection and garmin is not None:
@@ -181,7 +181,7 @@ def catch_up(client: Any, base_tags: dict[str, Any], garmin: Any = None) -> None
         except Incomplete as err:
             _record(client, base_tags, selector, kind, err.status, attempts, str(err))
         except Exception as err:  # a service or a write: worth trying again later
-            garmin_refused = garmin_refused or kind == EVALUATION
+            garmin_refused = garmin_refused or isinstance(err, evaluation.Refused)
             _record(client, base_tags, selector, kind, "failed", attempts, str(err))
 
 

@@ -15,6 +15,9 @@ import os
 import time
 from typing import Any
 
+from garminconnect import (GarminConnectAuthenticationError, GarminConnectConnectionError,
+                           GarminConnectNotFoundError, GarminConnectTooManyRequestsError)
+
 from garmin_grafana.additions.points import measured, point, selector_start
 
 MEASUREMENT = "ActivitySummary"
@@ -23,6 +26,10 @@ FIELDS = ("directWorkoutFeel", "directWorkoutRpe", "directWorkoutComplianceScore
 #: An outing this recent may still get its answers: the athlete can fill them in on the phone
 #: after the watch synced. Past it, an outing with none is never asked about again.
 ANSWER_WINDOW_S = float(os.getenv("EVALUATION_ANSWER_WINDOW_S", str(3 * 86400)))
+
+
+class Refused(Exception):
+    """Garmin did not answer the account: asking again in the same cycle is what locks a token."""
 
 
 class Unanswered(Exception):
@@ -54,8 +61,16 @@ def fields(activity: Any) -> dict[str, Any]:
 
 
 def evaluation_point(garmin: Any, selector: str, summary: dict[str, Any]) -> dict[str, Any]:
-    """The fields to merge into the summary, or `Unanswered` when Garmin holds none."""
-    values = fields(garmin.get_activity(summary["tags"]["ActivityID"]))
+    """The fields to merge into the summary, `Unanswered` when Garmin holds none, `Refused` when
+    the account did not answer."""
+    try:
+        activity = garmin.get_activity(summary["tags"]["ActivityID"])
+    except GarminConnectNotFoundError as err:  # deleted on Garmin: nothing will ever be there
+        raise Unanswered(final=True) from err
+    except (GarminConnectTooManyRequestsError, GarminConnectAuthenticationError,
+            GarminConnectConnectionError) as err:
+        raise Refused(str(err)) from err
+    values = fields(activity)
     if all(v is None for v in values.values()):
         age = time.time() - selector_start(selector).timestamp()
         raise Unanswered(final=age > ANSWER_WINDOW_S)

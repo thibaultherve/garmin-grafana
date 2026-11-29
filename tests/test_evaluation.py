@@ -70,7 +70,7 @@ def test_a_recent_outing_without_answers_is_asked_again(influx, db, fixtures_cop
 
 
 def test_a_refusal_from_garmin_stops_the_evaluations_and_is_completed_later(influx, db, fixtures_copy, tmp_path):
-    _keep(fixtures_copy, lambda exchange: None)
+    _keep(fixtures_copy, lambda exchange: {**exchange, "status": 429, "body": "{}"})
 
     run(influx, db, [cycle(DAY_TWO_GPS)], fixtures=fixtures_copy, tmp=tmp_path)
 
